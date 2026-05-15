@@ -3,12 +3,12 @@ from uuid import UUID
 
 from fastapi import Depends, Header, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from marking_platform.database import get_session
 from marking_platform.errors import AppError
-from marking_platform.models import Organization, OrganizationUser, User
-from marking_platform.security import decode_access_token
+from marking_platform.models import Device, Organization, OrganizationUser, User
+from marking_platform.security import decode_access_token, utcnow
 
 
 @dataclass(frozen=True)
@@ -45,22 +45,30 @@ def get_current_identity(authorization: str | None = Header(default=None)) -> Id
         raise AppError("unauthorized", "Invalid token", status.HTTP_401_UNAUTHORIZED) from exc
 
 
-def get_current_user(
+async def get_current_user(
     identity: Identity = Depends(get_current_identity),
-    session: Session = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ) -> tuple[Identity, User, Organization]:
-    row = session.execute(
-        select(User, Organization)
-        .join(OrganizationUser, OrganizationUser.user_id == User.id)
-        .join(Organization, Organization.id == OrganizationUser.organization_id)
-        .where(
-            User.id == identity.user_id,
-            Organization.id == identity.org_id,
-            OrganizationUser.status == "active",
-            User.is_active.is_(True),
+    row = (
+        await session.execute(
+            select(User, Organization)
+            .join(OrganizationUser, OrganizationUser.user_id == User.id)
+            .join(Organization, Organization.id == OrganizationUser.organization_id)
+            .where(
+                User.id == identity.user_id,
+                Organization.id == identity.org_id,
+                OrganizationUser.status == "active",
+                User.is_active.is_(True),
+            )
         )
     ).first()
     if row is None:
         raise AppError("unauthorized", "User context is inactive", status.HTTP_401_UNAUTHORIZED)
     user, organization = row
+    if identity.device_id:
+        device = await session.get(Device, identity.device_id)
+        if device is None or device.organization_id != identity.org_id or device.status != "active":
+            raise AppError("unauthorized", "Device is inactive", status.HTTP_401_UNAUTHORIZED)
+        device.last_seen_at = utcnow()
+        await session.commit()
     return identity, user, organization

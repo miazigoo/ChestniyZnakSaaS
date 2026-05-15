@@ -2,10 +2,10 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from marking_platform.auth_context import Identity
-from marking_platform.schemas import ProductCreateRequest
+from marking_platform.schemas.core import ProductCreateRequest
 from marking_platform.services import auth as auth_service
 from marking_platform.services import core as core_service
 
@@ -14,9 +14,9 @@ class RecordingAuditSink:
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
 
-    def record(
+    async def record(
         self,
-        session: Session,
+        session: AsyncSession,
         *,
         organization_id: UUID,
         action: str,
@@ -39,11 +39,12 @@ class RecordingAuditSink:
         )
 
 
-def test_product_creation_records_audit_with_mock_sink(
+@pytest.mark.asyncio
+async def test_product_creation_records_audit_with_mock_sink(
     monkeypatch: pytest.MonkeyPatch,
-    db_session: Session,
+    db_session: AsyncSession,
 ) -> None:
-    organization, user = auth_service.register_organization(
+    organization, user = await auth_service.register_organization(
         db_session,
         organization_type="plant",
         organization_name="Plant Mock",
@@ -61,7 +62,7 @@ def test_product_creation_records_audit_with_mock_sink(
         scopes=["*"],
     )
 
-    product = core_service.create_product(
+    product = await core_service.create_product(
         db_session,
         identity=identity,
         payload=ProductCreateRequest(sku="MOCK-SKU", name="Mock product"),

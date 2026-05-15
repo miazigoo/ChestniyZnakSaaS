@@ -18,5 +18,6 @@ repos:
         additional_dependencies:
           - pydantic-settings
           - sqlalchemy
+          - alembic
           - fastapi
           - PyJWT

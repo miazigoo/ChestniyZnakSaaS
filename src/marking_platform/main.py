@@ -4,18 +4,37 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from marking_platform.config import get_settings
 from marking_platform.database import init_db
 from marking_platform.errors import install_error_handlers
-from marking_platform.routers import auth, billing, codes, core, exports, health, packaging
+from marking_platform.middleware import (
+    RateLimitMiddleware,
+    RequestIDMiddleware,
+    SecurityHeadersMiddleware,
+)
+from marking_platform.routers import (
+    admin,
+    audit,
+    auth,
+    billing,
+    codes,
+    core,
+    devices,
+    exports,
+    health,
+    organizations,
+    packaging,
+)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    init_db()
+    await init_db()
     yield
 
 
 def create_app() -> FastAPI:
+    settings = get_settings()
     app = FastAPI(
         title="Marking Platform API",
         version="0.1.0",
@@ -27,17 +46,24 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=settings.cors_allowed_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID", "Idempotency-Key"],
     )
+    app.add_middleware(RateLimitMiddleware, settings=settings)
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestIDMiddleware)
     install_error_handlers(app)
     for router in [
         health.router,
         auth.router,
+        admin.router,
+        audit.router,
         billing.router,
+        organizations.router,
         core.router,
+        devices.router,
         codes.router,
         packaging.router,
         exports.router,

@@ -1,15 +1,15 @@
 from typing import Any, Protocol
 from uuid import UUID
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from marking_platform.models import AuditLog
 
 
 class AuditSink(Protocol):
-    def record(
+    async def record(
         self,
-        session: Session,
+        session: AsyncSession,
         *,
         organization_id: UUID,
         action: str,
@@ -23,9 +23,9 @@ class AuditSink(Protocol):
 
 
 class DatabaseAuditSink:
-    def record(
+    async def record(
         self,
-        session: Session,
+        session: AsyncSession,
         *,
         organization_id: UUID,
         action: str,

@@ -1,7 +1,7 @@
-from collections.abc import Generator
+from collections.abc import AsyncGenerator
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase
 
 from marking_platform.config import get_settings
 
@@ -16,23 +16,29 @@ def _connect_args(database_url: str) -> dict[str, bool]:
     return {}
 
 
-engine = create_engine(
-    get_settings().database_url,
-    connect_args=_connect_args(get_settings().database_url),
-    future=True,
+settings = get_settings()
+engine = create_async_engine(
+    settings.database_url,
+    connect_args=_connect_args(settings.database_url),
+    pool_pre_ping=True,
 )
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+AsyncSessionLocal = async_sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+    expire_on_commit=False,
+)
 
 
-def init_db() -> None:
+async def init_db() -> None:
+    if get_settings().app_env == "production":
+        return
     from marking_platform import models  # noqa: F401
 
-    Base.metadata.create_all(bind=engine)
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
 
 
-def get_session() -> Generator[Session, None, None]:
-    session = SessionLocal()
-    try:
+async def get_session() -> AsyncGenerator[AsyncSession, None]:
+    async with AsyncSessionLocal() as session:
         yield session
-    finally:
-        session.close()

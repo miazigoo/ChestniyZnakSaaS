@@ -2,7 +2,6 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from marking_platform.services.yookassa import HttpYooKassaGateway, YooKassaPaymentResponse
 from tests.conftest import auth_headers
@@ -13,7 +12,7 @@ class FakeYooKassaGateway:
         self.initial_calls: list[dict[str, Any]] = []
         self.recurring_calls: list[dict[str, Any]] = []
 
-    def create_initial_subscription_payment(
+    async def create_initial_subscription_payment(
         self,
         *,
         amount_value: str,
@@ -47,7 +46,7 @@ class FakeYooKassaGateway:
             raw={"id": "yk_initial_1", "status": "pending", "test": True},
         )
 
-    def create_recurring_payment(
+    async def create_recurring_payment(
         self,
         *,
         amount_value: str,
@@ -81,12 +80,12 @@ class FakeYooKassaGateway:
             raw={"id": "yk_recurring_1", "status": "succeeded", "test": True},
         )
 
-    def get_payment(self, payment_id: str) -> YooKassaPaymentResponse:
+    async def get_payment(self, payment_id: str) -> YooKassaPaymentResponse:
         raise AssertionError(f"Unexpected get_payment call: {payment_id}")
 
 
-def _register_plant_and_login(client: TestClient) -> tuple[str, str]:
-    registered = client.post(
+async def _register_plant_and_login(client: httpx.AsyncClient) -> tuple[str, str]:
+    registered = await client.post(
         "/api/v1/auth/register-plant",
         json={
             "organization_name": "Billing Plant",
@@ -96,7 +95,7 @@ def _register_plant_and_login(client: TestClient) -> tuple[str, str]:
         },
     )
     assert registered.status_code == 201, registered.text
-    token_response = client.post(
+    token_response = await client.post(
         "/api/v1/auth/login",
         json={"login": "billing-owner", "password": "secure-pass"},
     )
@@ -107,19 +106,20 @@ def _register_plant_and_login(client: TestClient) -> tuple[str, str]:
     )
 
 
-def test_billing_checkout_webhook_and_recurring_charge(
-    client: TestClient,
+@pytest.mark.asyncio
+async def test_billing_checkout_webhook_and_recurring_charge(
+    client: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    plant_id, token = _register_plant_and_login(client)
+    plant_id, token = await _register_plant_and_login(client)
     gateway = FakeYooKassaGateway()
     monkeypatch.setattr("marking_platform.services.billing.yookassa_gateway", gateway)
 
-    plans = client.get("/api/v1/billing/plans", headers=auth_headers(token))
+    plans = await client.get("/api/v1/billing/plans", headers=auth_headers(token))
     assert plans.status_code == 200, plans.text
     assert plans.json()["data"][0]["amount_value"] == "8000.00"
 
-    checkout = client.post(
+    checkout = await client.post(
         "/api/v1/billing/checkout",
         headers=auth_headers(token),
         json={"plan_code": "starter_monthly", "return_url": "https://app.test/billing/return"},
@@ -131,7 +131,7 @@ def test_billing_checkout_webhook_and_recurring_charge(
     assert gateway.initial_calls[0]["amount_value"] == "8000.00"
     assert gateway.initial_calls[0]["metadata"]["plant_id"] == plant_id
 
-    webhook = client.post(
+    webhook = await client.post(
         "/api/v1/billing/webhooks/yookassa",
         json={
             "type": "notification",
@@ -149,14 +149,14 @@ def test_billing_checkout_webhook_and_recurring_charge(
     )
     assert webhook.status_code == 200, webhook.text
 
-    subscription = client.get("/api/v1/billing/subscription", headers=auth_headers(token))
+    subscription = await client.get("/api/v1/billing/subscription", headers=auth_headers(token))
     assert subscription.status_code == 200, subscription.text
     subscription_data = subscription.json()["data"]
     assert subscription_data["status"] == "active"
     assert subscription_data["auto_renew"] is True
     assert subscription_data["expires_at"] is not None
 
-    renew = client.post(
+    renew = await client.post(
         f"/api/v1/billing/subscription/{plant_id}/renew",
         headers=auth_headers(token),
     )
@@ -165,17 +165,18 @@ def test_billing_checkout_webhook_and_recurring_charge(
     assert gateway.recurring_calls[0]["payment_method_id"] == "pm_saved_1"
 
 
-def test_http_yookassa_gateway_initial_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_http_yookassa_gateway_initial_payload(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
-    def fake_request(
+    async def fake_request(
+        self: httpx.AsyncClient,
         method: str,
         url: str,
         *,
         auth: tuple[str, str],
         headers: dict[str, str],
         json: dict[str, Any] | None,
-        timeout: float,
     ) -> httpx.Response:
         captured.update(
             {
@@ -184,7 +185,6 @@ def test_http_yookassa_gateway_initial_payload(monkeypatch: pytest.MonkeyPatch) 
                 "auth": auth,
                 "headers": headers,
                 "json": json,
-                "timeout": timeout,
             }
         )
         return httpx.Response(
@@ -199,12 +199,12 @@ def test_http_yookassa_gateway_initial_payload(monkeypatch: pytest.MonkeyPatch) 
             },
         )
 
-    monkeypatch.setattr(httpx, "request", fake_request)
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
     gateway = HttpYooKassaGateway()
     gateway.settings.yookassa_shop_id = "test_shop"
     gateway.settings.yookassa_secret_key = "test_secret"
 
-    response = gateway.create_initial_subscription_payment(
+    response = await gateway.create_initial_subscription_payment(
         amount_value="8000.00",
         currency="RUB",
         return_url="https://app.test/return",

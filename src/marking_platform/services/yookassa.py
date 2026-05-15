@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from ipaddress import ip_address, ip_network
 from typing import Any, Protocol
 
 import httpx
@@ -23,7 +24,7 @@ class YooKassaPaymentResponse:
 
 
 class YooKassaGateway(Protocol):
-    def create_initial_subscription_payment(
+    async def create_initial_subscription_payment(
         self,
         *,
         amount_value: str,
@@ -35,7 +36,7 @@ class YooKassaGateway(Protocol):
     ) -> YooKassaPaymentResponse:
         pass
 
-    def create_recurring_payment(
+    async def create_recurring_payment(
         self,
         *,
         amount_value: str,
@@ -47,7 +48,7 @@ class YooKassaGateway(Protocol):
     ) -> YooKassaPaymentResponse:
         pass
 
-    def get_payment(self, payment_id: str) -> YooKassaPaymentResponse:
+    async def get_payment(self, payment_id: str) -> YooKassaPaymentResponse:
         pass
 
 
@@ -68,7 +69,7 @@ class HttpYooKassaGateway:
             headers["Idempotence-Key"] = idempotence_key
         return headers
 
-    def _request(
+    async def _request(
         self,
         method: str,
         path: str,
@@ -76,14 +77,14 @@ class HttpYooKassaGateway:
         idempotence_key: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        response = httpx.request(
-            method,
-            f"{self.settings.yookassa_api_url}{path}",
-            auth=self._auth(),
-            headers=self._headers(idempotence_key),
-            json=payload,
-            timeout=20.0,
-        )
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.request(
+                method,
+                f"{self.settings.yookassa_api_url}{path}",
+                auth=self._auth(),
+                headers=self._headers(idempotence_key),
+                json=payload,
+            )
         if response.status_code >= 400:
             raise AppError(
                 "billing_provider_error",
@@ -96,7 +97,7 @@ class HttpYooKassaGateway:
             raise AppError("billing_provider_error", "Unexpected YooKassa response")
         return data
 
-    def create_initial_subscription_payment(
+    async def create_initial_subscription_payment(
         self,
         *,
         amount_value: str,
@@ -115,10 +116,12 @@ class HttpYooKassaGateway:
             "metadata": metadata,
         }
         return parse_payment_response(
-            self._request("POST", "/payments", idempotence_key=idempotence_key, payload=payload)
+            await self._request(
+                "POST", "/payments", idempotence_key=idempotence_key, payload=payload
+            )
         )
 
-    def create_recurring_payment(
+    async def create_recurring_payment(
         self,
         *,
         amount_value: str,
@@ -136,11 +139,13 @@ class HttpYooKassaGateway:
             "metadata": metadata,
         }
         return parse_payment_response(
-            self._request("POST", "/payments", idempotence_key=idempotence_key, payload=payload)
+            await self._request(
+                "POST", "/payments", idempotence_key=idempotence_key, payload=payload
+            )
         )
 
-    def get_payment(self, payment_id: str) -> YooKassaPaymentResponse:
-        return parse_payment_response(self._request("GET", f"/payments/{payment_id}"))
+    async def get_payment(self, payment_id: str) -> YooKassaPaymentResponse:
+        return parse_payment_response(await self._request("GET", f"/payments/{payment_id}"))
 
 
 def parse_payment_response(payload: dict[str, Any]) -> YooKassaPaymentResponse:
@@ -163,3 +168,22 @@ def parse_payment_response(payload: dict[str, Any]) -> YooKassaPaymentResponse:
 
 
 yookassa_gateway: YooKassaGateway = HttpYooKassaGateway()
+
+
+YOOKASSA_WEBHOOK_NETWORKS = (
+    "185.71.76.0/27",
+    "185.71.77.0/27",
+    "77.75.153.0/25",
+    "77.75.154.128/25",
+    "77.75.156.11/32",
+    "77.75.156.35/32",
+    "2a02:5180::/32",
+)
+
+
+def verify_yookassa_webhook_ip(client_ip: str) -> bool:
+    try:
+        ip = ip_address(client_ip)
+    except ValueError:
+        return False
+    return any(ip in ip_network(network) for network in YOOKASSA_WEBHOOK_NETWORKS)

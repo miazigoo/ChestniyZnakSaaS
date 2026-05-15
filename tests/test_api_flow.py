@@ -1,10 +1,11 @@
-from fastapi.testclient import TestClient
+import httpx
+import pytest
 
 from tests.conftest import auth_headers
 
 
-def _register(client: TestClient, path: str, login: str, name: str) -> dict:
-    response = client.post(
+async def _register(client: httpx.AsyncClient, path: str, login: str, name: str) -> dict:
+    response = await client.post(
         path,
         json={
             "organization_name": name,
@@ -17,19 +18,24 @@ def _register(client: TestClient, path: str, login: str, name: str) -> dict:
     return response.json()["data"]
 
 
-def _login(client: TestClient, login: str) -> str:
-    response = client.post("/api/v1/auth/login", json={"login": login, "password": "secure-pass"})
+async def _login(client: httpx.AsyncClient, login: str) -> str:
+    response = await client.post(
+        "/api/v1/auth/login", json={"login": login, "password": "secure-pass"}
+    )
     assert response.status_code == 200, response.text
     return response.json()["data"]["access_token"]
 
 
-def test_full_marking_platform_flow(client: TestClient) -> None:
-    _register(client, "/api/v1/auth/register-plant", "plant-owner", "Plant A")
-    supplier = _register(client, "/api/v1/auth/register-supplier", "supplier-owner", "Supplier A")
-    plant_token = _login(client, "plant-owner")
-    supplier_token = _login(client, "supplier-owner")
+@pytest.mark.asyncio
+async def test_full_marking_platform_flow(client: httpx.AsyncClient) -> None:
+    await _register(client, "/api/v1/auth/register-plant", "plant-owner", "Plant A")
+    supplier = await _register(
+        client, "/api/v1/auth/register-supplier", "supplier-owner", "Supplier A"
+    )
+    plant_token = await _login(client, "plant-owner")
+    supplier_token = await _login(client, "supplier-owner")
 
-    invite = client.post(
+    invite = await client.post(
         "/api/v1/partners/invite",
         headers=auth_headers(plant_token),
         json={"supplier_id": supplier["organization"]["id"]},
@@ -37,14 +43,14 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert invite.status_code == 201, invite.text
     link_id = invite.json()["data"]["id"]
 
-    accepted = client.post(
+    accepted = await client.post(
         f"/api/v1/partners/{link_id}/accept",
         headers=auth_headers(supplier_token),
     )
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["data"]["status"] == "active"
 
-    product = client.post(
+    product = await client.post(
         "/api/v1/products",
         headers=auth_headers(plant_token),
         json={"sku": "VALVE-X", "name": "Valve X", "gtin": "04607012345678"},
@@ -52,7 +58,7 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert product.status_code == 201, product.text
     product_id = product.json()["data"]["id"]
 
-    rule = client.post(
+    rule = await client.post(
         "/api/v1/packaging-rules",
         headers=auth_headers(plant_token),
         json={"product_id": product_id, "package_type": "box", "capacity": 2},
@@ -60,7 +66,7 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert rule.status_code == 201, rule.text
     rule_id = rule.json()["data"]["id"]
 
-    order = client.post(
+    order = await client.post(
         "/api/v1/orders",
         headers=auth_headers(plant_token),
         json={
@@ -81,11 +87,13 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     order_id = order_data["id"]
     order_line_id = order_data["lines"][0]["id"]
 
-    confirmed = client.post(f"/api/v1/orders/{order_id}/confirm", headers=auth_headers(plant_token))
+    confirmed = await client.post(
+        f"/api/v1/orders/{order_id}/confirm", headers=auth_headers(plant_token)
+    )
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["data"]["status"] == "confirmed"
 
-    pool = client.post(
+    pool = await client.post(
         "/api/v1/code-pools/import",
         headers=auth_headers(plant_token),
         json={"product_id": product_id, "codes": ["010A", "010B", "010B"]},
@@ -93,7 +101,7 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert pool.status_code == 202, pool.text
     assert pool.json()["data"]["total_count"] == 2
 
-    reserved = client.post(
+    reserved = await client.post(
         f"/api/v1/orders/{order_id}/reserve-codes",
         headers=auth_headers(plant_token),
         json={"lines": [{"order_line_id": order_line_id, "quantity": 2}]},
@@ -101,7 +109,7 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert reserved.status_code == 200, reserved.text
     assert reserved.json()["data"]["reserved"] == 2
 
-    download = client.get(
+    download = await client.get(
         f"/api/v1/orders/{order_id}/codes/download",
         headers=auth_headers(supplier_token),
     )
@@ -109,7 +117,7 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert "010A" in download.text
     assert "010B" in download.text
 
-    package = client.post(
+    package = await client.post(
         "/api/v1/package-units/open",
         headers=auth_headers(supplier_token),
         json={
@@ -122,13 +130,13 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert package.status_code == 201, package.text
     package_id = package.json()["data"]["id"]
 
-    first_scan = client.post(
+    first_scan = await client.post(
         f"/api/v1/package-units/{package_id}/scan",
         headers={**auth_headers(supplier_token), "Idempotency-Key": "scan-1"},
         json={"mark_code": "010A"},
     )
     assert first_scan.status_code == 200, first_scan.text
-    replay_scan = client.post(
+    replay_scan = await client.post(
         f"/api/v1/package-units/{package_id}/scan",
         headers={**auth_headers(supplier_token), "Idempotency-Key": "scan-1"},
         json={"mark_code": "010A"},
@@ -136,7 +144,7 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert replay_scan.status_code == 200, replay_scan.text
     assert replay_scan.json()["data"] == first_scan.json()["data"]
 
-    second_scan = client.post(
+    second_scan = await client.post(
         f"/api/v1/package-units/{package_id}/scan",
         headers={**auth_headers(supplier_token), "Idempotency-Key": "scan-2"},
         json={"mark_code": "010B"},
@@ -144,14 +152,14 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert second_scan.status_code == 200, second_scan.text
     assert second_scan.json()["data"]["is_full"] is True
 
-    closed = client.post(
+    closed = await client.post(
         f"/api/v1/package-units/{package_id}/close",
         headers=auth_headers(supplier_token),
     )
     assert closed.status_code == 200, closed.text
     assert closed.json()["data"]["status"] == "closed"
 
-    exported = client.post(
+    exported = await client.post(
         f"/api/v1/orders/{order_id}/exports/download",
         headers=auth_headers(plant_token),
         json={"include_header": True},
@@ -161,29 +169,36 @@ def test_full_marking_platform_flow(client: TestClient) -> None:
     assert "010A;SSCC-BOX-1" in exported.text
 
 
-def test_supplier_cannot_read_unassigned_order(client: TestClient) -> None:
-    plant = _register(client, "/api/v1/auth/register-plant", "plant-owner-2", "Plant B")
-    supplier = _register(client, "/api/v1/auth/register-supplier", "supplier-owner-2", "Supplier B")
-    other = _register(client, "/api/v1/auth/register-supplier", "supplier-owner-3", "Supplier C")
-    plant_token = _login(client, "plant-owner-2")
-    supplier_token = _login(client, "supplier-owner-2")
-    other_token = _login(client, "supplier-owner-3")
+@pytest.mark.asyncio
+async def test_supplier_cannot_read_unassigned_order(client: httpx.AsyncClient) -> None:
+    plant = await _register(client, "/api/v1/auth/register-plant", "plant-owner-2", "Plant B")
+    supplier = await _register(
+        client, "/api/v1/auth/register-supplier", "supplier-owner-2", "Supplier B"
+    )
+    other = await _register(
+        client, "/api/v1/auth/register-supplier", "supplier-owner-3", "Supplier C"
+    )
+    plant_token = await _login(client, "plant-owner-2")
+    supplier_token = await _login(client, "supplier-owner-2")
+    other_token = await _login(client, "supplier-owner-3")
 
-    invite = client.post(
+    invite = await client.post(
         "/api/v1/partners/invite",
         headers=auth_headers(plant_token),
         json={"supplier_id": supplier["organization"]["id"]},
     )
-    client.post(
+    await client.post(
         f"/api/v1/partners/{invite.json()['data']['id']}/accept",
         headers=auth_headers(supplier_token),
     )
-    product = client.post(
-        "/api/v1/products",
-        headers=auth_headers(plant_token),
-        json={"sku": "SKU-1", "name": "Product"},
+    product = (
+        await client.post(
+            "/api/v1/products",
+            headers=auth_headers(plant_token),
+            json={"sku": "SKU-1", "name": "Product"},
+        )
     ).json()["data"]
-    order = client.post(
+    order = await client.post(
         "/api/v1/orders",
         headers=auth_headers(plant_token),
         json={
@@ -194,7 +209,7 @@ def test_supplier_cannot_read_unassigned_order(client: TestClient) -> None:
     )
     assert order.status_code == 201, order.text
 
-    forbidden = client.get(
+    forbidden = await client.get(
         f"/api/v1/orders/{order.json()['data']['id']}",
         headers=auth_headers(other_token),
     )
