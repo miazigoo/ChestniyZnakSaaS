@@ -1,0 +1,79 @@
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: marking-nginx
+    depends_on:
+      - api
+    ports:
+      - "8080:80"
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - marking-net
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: marking-api
+    env_file:
+      - .env.example
+    environment:
+      DATABASE_URL: postgresql+psycopg://app:app@postgres:5432/marking
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      nats:
+        condition: service_started
+    expose:
+      - "8000"
+    networks:
+      - marking-net
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: marking-postgres
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: marking
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d marking"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - marking-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: marking-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - marking-net
+
+  nats:
+    image: nats:2.10-alpine
+    container_name: marking-nats
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    networks:
+      - marking-net
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  marking-net:
+    driver: bridge
